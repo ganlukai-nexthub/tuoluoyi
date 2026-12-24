@@ -16,3 +16,7 @@ Release/
 *.obj
 *.dep
 *.log
+
+# C# upper-computer build output
+UpperComputer/bin/
+UpperComputer/obj/

@@ -46,8 +46,12 @@ HAL_StatusTypeDef TrainingSPI_Init(void)
     spi2.Init.Mode = SPI_MODE_MASTER;
     spi2.Init.Direction = SPI_DIRECTION_2LINES;
     spi2.Init.DataSize = SPI_DATASIZE_8BIT;
-    spi2.Init.CLKPolarity = SPI_POLARITY_LOW;
-    spi2.Init.CLKPhase = SPI_PHASE_1EDGE;
+    /*
+     * XV7001BB 要求 SCLK 空闲为高，并在第二个边沿采样数据，
+     * 对应 SPI 模式 3（CPOL = 1，CPHA = 1）。
+     */
+    spi2.Init.CLKPolarity = SPI_POLARITY_HIGH;
+    spi2.Init.CLKPhase = SPI_PHASE_2EDGE;
     spi2.Init.NSS = SPI_NSS_SOFT;
     spi2.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_32;
     spi2.Init.FirstBit = SPI_FIRSTBIT_MSB;

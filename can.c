@@ -4,7 +4,7 @@
 static CAN_HandleTypeDef hcan;
 static uint8_t can_ready = 0;
 
-/* 初始化 CAN：先使用静默回环模式 */
+/* 初始化 CAN1：标准帧，1 Mbps */
 HAL_StatusTypeDef TrainingCAN_Init(void)
 {
     CAN_FilterTypeDef filter = { 0 };
@@ -45,7 +45,6 @@ HAL_StatusTypeDef TrainingCAN_Init(void)
     hcan.Init.TimeSeg1 = CAN_BS1_5TQ;
     hcan.Init.TimeSeg2 = CAN_BS2_2TQ;
 
-    /* 静默回环：用于内部自测 */
     hcan.Init.Mode = CAN_MODE_NORMAL;
     hcan.Init.TimeTriggeredMode = DISABLE;
     hcan.Init.AutoBusOff = DISABLE;
@@ -60,7 +59,7 @@ HAL_StatusTypeDef TrainingCAN_Init(void)
         return result;
     }
 
-    /* 内部测试用：接收过滤器允许所有 ID */
+    /* 接收过滤器允许所有标准帧，后续由任务按 ID 处理 */
     filter.FilterBank = 0;
     filter.FilterMode = CAN_FILTERMODE_IDMASK;
     filter.FilterScale = CAN_FILTERSCALE_32BIT;
@@ -81,19 +80,21 @@ HAL_StatusTypeDef TrainingCAN_Init(void)
     result = HAL_CAN_Start(&hcan);
     if (result == HAL_OK)
     {
-        can_ready = 1;
+        can_ready = 1U;
     }
 
     return result;
 }
 
-/* 发送一个字节的标准帧 */
-HAL_StatusTypeDef TrainingCAN_SendByte(uint32_t id, uint8_t data)
+HAL_StatusTypeDef TrainingCAN_SendFrame(
+    uint32_t id, const uint8_t* data, uint8_t length)
 {
     CAN_TxHeaderTypeDef header = { 0 };
     uint32_t mailbox;
+    uint8_t empty = 0U;
 
-    if ((can_ready == 0U) || (id > 0x7FFU))
+    if ((can_ready == 0U) || (id > 0x7FFU) || (length > 8U) ||
+        ((length > 0U) && (data == NULL)))
     {
         return HAL_ERROR;
     }
@@ -106,47 +107,88 @@ HAL_StatusTypeDef TrainingCAN_SendByte(uint32_t id, uint8_t data)
     header.StdId = id;
     header.IDE = CAN_ID_STD;
     header.RTR = CAN_RTR_DATA;
-    header.DLC = 1;
+    header.DLC = length;
     header.TransmitGlobalTime = DISABLE;
 
-    return HAL_CAN_AddTxMessage(&hcan, &header, &data, &mailbox);
+    return HAL_CAN_AddTxMessage(
+        &hcan, &header, (length > 0U) ? data : &empty, &mailbox);
 }
-/* 非阻塞接收：读取一个字节的标准数据帧 */
-HAL_StatusTypeDef TrainingCAN_ReceiveByte(uint32_t* id, uint8_t* data)
+
+HAL_StatusTypeDef TrainingCAN_ReceiveFrame(
+    uint32_t* id, uint8_t* data, uint8_t* length)
 {
     CAN_RxHeaderTypeDef header = { 0 };
-    uint8_t received[8] = { 0 };
+    uint8_t received[8] = { 0U };
     HAL_StatusTypeDef result;
+    uint8_t i;
 
-    if ((can_ready == 0U) || (id == NULL) || (data == NULL))
+    if ((can_ready == 0U) ||
+        (id == NULL) || (data == NULL) || (length == NULL))
     {
         return HAL_ERROR;
     }
 
-    /* 没有收到报文时，不等待 */
+    /* 没有收到报文时立即返回，不阻塞任务 */
     if (HAL_CAN_GetRxFifoFillLevel(&hcan, CAN_RX_FIFO0) == 0U)
     {
         return HAL_BUSY;
     }
 
-    result = HAL_CAN_GetRxMessage(&hcan, CAN_RX_FIFO0,
-        &header, received);
-
+    result = HAL_CAN_GetRxMessage(
+        &hcan, CAN_RX_FIFO0, &header, received);
     if (result != HAL_OK)
     {
         return result;
     }
 
-    /* 本练习只处理长度为 1 字节的标准数据帧 */
+    /* 只处理标准数据帧 */
     if ((header.IDE != CAN_ID_STD) ||
-        (header.RTR != CAN_RTR_DATA) ||
-        (header.DLC != 1U))
+        (header.RTR != CAN_RTR_DATA) || (header.DLC > 8U))
     {
         return HAL_ERROR;
     }
 
     *id = header.StdId;
-    *data = received[0];
+    *length = (uint8_t)header.DLC;
+
+    for (i = 0U; i < (uint8_t)header.DLC; i++)
+    {
+        data[i] = received[i];
+    }
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef TrainingCAN_SendByte(uint32_t id, uint8_t data)
+{
+    return TrainingCAN_SendFrame(id, &data, 1U);
+}
+
+HAL_StatusTypeDef TrainingCAN_ReceiveByte(uint32_t* id, uint8_t* data)
+{
+    uint32_t frame_id = 0U;
+    uint8_t frame_data[8] = { 0U };
+    uint8_t length = 0U;
+    HAL_StatusTypeDef result;
+
+    if ((id == NULL) || (data == NULL))
+    {
+        return HAL_ERROR;
+    }
+
+    result = TrainingCAN_ReceiveFrame(&frame_id, frame_data, &length);
+    if (result != HAL_OK)
+    {
+        return result;
+    }
+
+    if (length != 1U)
+    {
+        return HAL_ERROR;
+    }
+
+    *id = frame_id;
+    *data = frame_data[0];
 
     return HAL_OK;
 }
