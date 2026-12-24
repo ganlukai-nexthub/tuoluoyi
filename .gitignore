@@ -1,0 +1,18 @@
+# Visual Studio local state
+.vs/
+*.user
+*.suo
+*.userosscache
+
+# VisualGDB build output and cache
+.visualgdb/
+VisualGDB/Debug/
+VisualGDB/Release/
+
+# Common compiler and build artifacts
+Debug/
+Release/
+*.o
+*.obj
+*.dep
+*.log
