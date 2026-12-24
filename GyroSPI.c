@@ -12,8 +12,9 @@
 #define GYRO_HALF_TURN_MDEG         180000L
 #define GYRO_FULL_TURN_MDEG         360000L
 #define GYRO_RATE_Q8_SCALE          256L
-#define GYRO_ZERO_LOCK_RAW          4L
+#define GYRO_ZERO_LOCK_RAW          140L
 #define GYRO_ZERO_LOCK_Q8           (GYRO_ZERO_LOCK_RAW * GYRO_RATE_Q8_SCALE)
+#define GYRO_ZERO_TRACK_DIVISOR     64L
 #define GYRO_INTEGRATOR_DIVISOR_Q8  (28L * GYRO_RATE_Q8_SCALE)
 
 /*
@@ -21,7 +22,7 @@
  * 280 LSB/(deg/s) * 10 ms = 0.28 LSB/0.001 deg
  * 所以每个采样周期，角度增量（0.001 deg）= 校准后的原始值 / 28。
  * 零点偏移和积分余量使用 Q8 定点数，保留 1/256 个原始计数的精度。
- * 静止时角速度落在 ±4 个原始计数内，角度锁定且零点缓慢跟踪，防止零漂累积。
+ * 静止时角速度落在 ±140 个原始计数内，角度锁定且零点持续跟踪，防止温漂累积。
  */
 
 /* CAN 应用层协议，可按上位机要求统一修改 */
@@ -161,11 +162,12 @@ static int32_t Gyro_RoundAverageQ8(int32_t sum, uint32_t count)
  * remainder 以 Q8 原始计数为单位保存不足 1 个 0.001 deg 的余量。
  *
  * 静止锁定：
- * - 当扣除零点后的值落在 ±4 个原始计数（约 ±0.014 deg/s）内时，
+ * - 当扣除零点后的值落在 ±140 个原始计数（约 ±0.5 deg/s）内时，
  *   认为角速度是零漂/噪声，本次不积分，角度保持不变。
- * - 每个静止周期让 Q8 零点向当前原始值移动 1/256 个计数，
- *   可以缓慢跟踪温度引起的零偏变化。
+ * - 每个静止周期按 1/64 的比例让 Q8 零点逼近当前原始值，
+ *   可以跟踪温度引起的零偏变化；最大跟踪速度约 0.78 deg/s 每秒。
  * - 一旦角速度超过锁定阈值，立即恢复正常积分。
+ * - 约 0.5 deg/s 以下的极慢真实转动会与温漂一起被抑制。
  */
 static int16_t Gyro_UpdateAngle(
     int16_t raw_rate,
@@ -175,7 +177,7 @@ static int16_t Gyro_UpdateAngle(
     int32_t raw_q8 = (int32_t)raw_rate * GYRO_RATE_Q8_SCALE;
     int32_t corrected_q8 = raw_q8 - gyro_zero_offset_q8;
     int32_t total_q8;
-    int32_t tracking_step = 0;
+    int32_t tracking_step;
 
     if ((corrected_q8 >= -GYRO_ZERO_LOCK_Q8) &&
         (corrected_q8 <= GYRO_ZERO_LOCK_Q8))
@@ -183,15 +185,7 @@ static int16_t Gyro_UpdateAngle(
         gyro_stationary = 1U;
         *remainder_q8 = 0;
 
-        if (corrected_q8 > 0L)
-        {
-            tracking_step = 1;
-        }
-        else if (corrected_q8 < 0L)
-        {
-            tracking_step = -1;
-        }
-
+        tracking_step = corrected_q8 / GYRO_ZERO_TRACK_DIVISOR;
         gyro_zero_offset_q8 += tracking_step;
         gyro_zero_tracking_updates++;
         gyro_zero_offset_raw = Gyro_RoundDivideToInt16(
