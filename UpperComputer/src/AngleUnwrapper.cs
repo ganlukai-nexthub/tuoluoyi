@@ -10,45 +10,85 @@ namespace GyroUpperComputer
     /// </summary>
     public sealed class AngleUnwrapper
     {
+        private readonly object sync = new object();
         private bool initialized;
         private double lastWrappedDegrees;
         private double continuousDegrees;
+        private double scale = 1.0;
 
         public double ContinuousDegrees
         {
-            get { return continuousDegrees; }
+            get
+            {
+                lock (sync)
+                {
+                    return continuousDegrees * scale;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Multiplicative calibration factor applied to the accumulated angle.
+        /// </summary>
+        public double Scale
+        {
+            get
+            {
+                lock (sync)
+                {
+                    return scale;
+                }
+            }
+            set
+            {
+                if (value < 0.10 || value > 10.0)
+                {
+                    throw new ArgumentOutOfRangeException("value");
+                }
+
+                lock (sync)
+                {
+                    scale = value;
+                }
+            }
         }
 
         public void Reset()
         {
-            initialized = false;
-            lastWrappedDegrees = 0.0;
-            continuousDegrees = 0.0;
+            lock (sync)
+            {
+                initialized = false;
+                lastWrappedDegrees = 0.0;
+                continuousDegrees = 0.0;
+            }
         }
 
         public double Process(double wrappedDegrees)
         {
-            if (!initialized)
+            lock (sync)
             {
+                if (!initialized)
+                {
+                    lastWrappedDegrees = wrappedDegrees;
+                    continuousDegrees = wrappedDegrees;
+                    initialized = true;
+                    return continuousDegrees * scale;
+                }
+
+                double delta = wrappedDegrees - lastWrappedDegrees;
+                if (delta > 180.0)
+                {
+                    delta -= 360.0;
+                }
+                else if (delta < -180.0)
+                {
+                    delta += 360.0;
+                }
+
+                continuousDegrees += delta;
                 lastWrappedDegrees = wrappedDegrees;
-                continuousDegrees = wrappedDegrees;
-                initialized = true;
-                return continuousDegrees;
+                return continuousDegrees * scale;
             }
-
-            double delta = wrappedDegrees - lastWrappedDegrees;
-            if (delta > 180.0)
-            {
-                delta -= 360.0;
-            }
-            else if (delta < -180.0)
-            {
-                delta += 360.0;
-            }
-
-            continuousDegrees += delta;
-            lastWrappedDegrees = wrappedDegrees;
-            return continuousDegrees;
         }
     }
 }

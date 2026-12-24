@@ -31,6 +31,7 @@ namespace GyroUpperComputer
         private Button connectButton;
         private Button resetFilterButton;
         private NumericUpDown deadbandInput;
+        private NumericUpDown angleScaleInput;
         private Label statusLabel;
         private Label rateValueLabel;
         private Label rateStateLabel;
@@ -207,6 +208,26 @@ namespace GyroUpperComputer
             Panel anglePanel = CreateCard(new Point(28, 444), new Size(312, 144));
             Controls.Add(anglePanel);
             AddMetric(anglePanel, "累计角度", "0.000°", out angleValueLabel);
+            angleValueLabel.Location = new Point(24, 49);
+            angleValueLabel.Size = new Size(264, 58);
+
+            Label scaleLabel = CreateCaption(
+                "比例系数", new Point(130, 113), new Size(66, 22));
+            anglePanel.Controls.Add(scaleLabel);
+
+            angleScaleInput = new NumericUpDown();
+            angleScaleInput.DecimalPlaces = 2;
+            angleScaleInput.Increment = 0.01M;
+            angleScaleInput.Minimum = 0.10M;
+            angleScaleInput.Maximum = 10.00M;
+            angleScaleInput.Value = 1.00M;
+            angleScaleInput.Location = new Point(200, 109);
+            angleScaleInput.Size = new Size(72, 27);
+            angleScaleInput.BackColor = Color.FromArgb(15, 24, 36);
+            angleScaleInput.ForeColor = TextColor;
+            angleScaleInput.BorderStyle = BorderStyle.FixedSingle;
+            angleScaleInput.ValueChanged += AngleScaleInput_ValueChanged;
+            anglePanel.Controls.Add(angleScaleInput);
 
             Panel temperaturePanel = CreateCard(new Point(354, 444), new Size(312, 144));
             Controls.Add(temperaturePanel);
@@ -440,6 +461,11 @@ namespace GyroUpperComputer
         private void DeadbandInput_ValueChanged(object sender, EventArgs e)
         {
             stabilizer.Deadband = (double)deadbandInput.Value;
+        }
+
+        private void AngleScaleInput_ValueChanged(object sender, EventArgs e)
+        {
+            angleUnwrapper.Scale = (double)angleScaleInput.Value;
         }
 
         private void ResetFilterButton_Click(object sender, EventArgs e)
