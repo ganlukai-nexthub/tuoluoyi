@@ -54,16 +54,16 @@ C# 上位机
 
 ## 2. 静止零点校准
 
-`task_main()` 初始化成功后，以 10 ms 周期读取 100 次原始角速度并计算有符号平均值：
+`task_main()` 初始化成功后，以 10 ms 周期读取 100 次原始角速度，并用 Q8 定点数保存平均零点。Q8 表示每个原始计数再细分 256 份，避免只保留整数零点留下残余偏差：
 
 ```text
-zero_offset_raw = round(sum(raw_rate) / 100)
+zero_offset_q8 = round(sum(raw_rate) * 256 / 100)
 ```
 
 共约 1 秒，期间设备必须保持静止。之后每个采样值先扣除该零点：
 
 ```text
-corrected_raw = raw_rate - zero_offset_raw
+corrected_raw = raw_rate - zero_offset_q8 / 256
 rate_dps = corrected_raw / 280
 ```
 
@@ -91,6 +91,17 @@ delta_mdeg = corrected_raw / 28
 ```
 
 为避免整数除法把小信号长期截断，固件保存余数 `gyro_integrator_remainder`，下一周期继续累加。
+
+### 静止锁定与零点慢跟踪
+
+开环陀螺即使完成上电平均，残余不到 1 个计数的零偏也会持续积分，表现为静止时累计角度缓慢增大。为消除显示漂移，固件增加：
+
+- 当 `corrected_raw` 落在 `±4` 个原始计数内（约 `±0.014 deg/s`）时，判定为静止噪声，不进行角度积分，`gyro_stationary = 1`。
+- 静止期间每个 10 ms 周期让 `gyro_zero_offset_q8` 向当前原始值移动 `1/256` 个计数，缓慢跟踪温度导致的零偏变化。
+- 角速度超过锁定阈值后立即清除静止标志并恢复正常积分。
+- 静止时 CAN 上报的校准角速度原始值固定为 0。
+
+因此静止时累计角度保持锁定；极慢的真实转动若低于约 `0.014 deg/s` 会被当作零漂抑制。
 
 固件维护两个角度：
 
@@ -161,6 +172,9 @@ FreeRTOS 堆大小调整为 10 KB。
 - `app_start_stage`：启动阶段，正常为 7。
 - `xv_init_result`、`xv_sample_count`、`xv_tmp_raw`、`xv_angle_raw`：传感器状态。
 - `gyro_zero_offset_raw`：零点原始偏移。
+- `gyro_zero_offset_q8`：Q8 格式的小数零点偏移。
+- `gyro_stationary`：`1` 表示当前处于静止锁定状态。
+- `gyro_zero_tracking_updates`：静止零点慢跟踪更新次数。
 - `gyro_rate_raw_calibrated`：扣零点后的角速度原始值。
 - `gyro_angle_mdeg`：连续累计角度，单位 `0.001 deg`。
 - `gyro_angle_display_mdeg`：回绕显示角度。
@@ -172,5 +186,5 @@ FreeRTOS 堆大小调整为 10 KB。
 - XV7001BB 是单轴陀螺仪，应绕芯片顶面法线的敏感轴转动。
 - 额定角速度约 `±100 deg/s`；手动快速拧动可能超量程，积分角会小于真实角。
 - 建议用电机或转台以约 30～90 deg/s 匀速转动 90°、180°、360° 验证。
-- 静态零偏和温漂会造成缓慢角度漂移；当前代码采用上电静止平均和 CAN 重新校准解决。
+- 静态零偏通过上电 Q8 平均、静止角度锁定和慢跟踪解决；仍可通过 CAN 命令重新校准。
 - 当前角度积分是前端硬件测得的角速度对时间积分，没有编码器反馈闭环。

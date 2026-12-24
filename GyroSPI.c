@@ -11,12 +11,17 @@
 #define GYRO_STATUS_DIVIDER         100U
 #define GYRO_HALF_TURN_MDEG         180000L
 #define GYRO_FULL_TURN_MDEG         360000L
-#define GYRO_INTEGRATOR_DIVISOR     28L
+#define GYRO_RATE_Q8_SCALE          256L
+#define GYRO_ZERO_LOCK_RAW          4L
+#define GYRO_ZERO_LOCK_Q8           (GYRO_ZERO_LOCK_RAW * GYRO_RATE_Q8_SCALE)
+#define GYRO_INTEGRATOR_DIVISOR_Q8  (28L * GYRO_RATE_Q8_SCALE)
 
 /*
  * 角速度积分关系：
  * 280 LSB/(deg/s) * 10 ms = 0.28 LSB/0.001 deg
  * 所以每个采样周期，角度增量（0.001 deg）= 校准后的原始值 / 28。
+ * 零点偏移和积分余量使用 Q8 定点数，保留 1/256 个原始计数的精度。
+ * 静止时角速度落在 ±4 个原始计数内，角度锁定且零点缓慢跟踪，防止零漂累积。
  */
 
 /* CAN 应用层协议，可按上位机要求统一修改 */
@@ -70,6 +75,9 @@ volatile uint8_t gyro_ready = 0;
 volatile uint8_t gyro_calibrated = 0;
 volatile uint8_t gyro_zero_cal_samples = 0;
 volatile int16_t gyro_zero_offset_raw = 0;
+volatile int32_t gyro_zero_offset_q8 = 0;
+volatile uint8_t gyro_stationary = 0;
+volatile uint32_t gyro_zero_tracking_updates = 0;
 volatile int16_t gyro_rate_raw_calibrated = 0;
 volatile int32_t gyro_angle_mdeg = 0;
 volatile int32_t gyro_angle_display_mdeg = 0;
@@ -100,63 +108,104 @@ static int32_t Gyro_NormalizeAngleMdeg(int32_t angle_mdeg)
     return wrapped;
 }
 
-static int16_t Gyro_RoundAverage(int32_t sum, uint32_t count)
+static int16_t Gyro_RoundDivideToInt16(int32_t value, int32_t divisor)
 {
-    int32_t average;
+    int32_t rounded;
+
+    if (divisor <= 0)
+    {
+        return 0;
+    }
+
+    if (value >= 0)
+    {
+        rounded = (value + divisor / 2) / divisor;
+    }
+    else
+    {
+        rounded = (value - divisor / 2) / divisor;
+    }
+
+    if (rounded > 32767)
+    {
+        rounded = 32767;
+    }
+    else if (rounded < -32768)
+    {
+        rounded = -32768;
+    }
+
+    return (int16_t)rounded;
+}
+
+static int32_t Gyro_RoundAverageQ8(int32_t sum, uint32_t count)
+{
+    int64_t scaled;
 
     if (count == 0U)
     {
         return 0;
     }
 
-    if (sum >= 0)
+    scaled = (int64_t)sum * (int64_t)GYRO_RATE_Q8_SCALE;
+    if (scaled >= 0)
     {
-        average = (sum + (int32_t)(count / 2U)) / (int32_t)count;
-    }
-    else
-    {
-        average = (sum - (int32_t)(count / 2U)) / (int32_t)count;
+        return (int32_t)((scaled + (int64_t)(count / 2U)) / (int64_t)count);
     }
 
-    if (average > 32767)
-    {
-        average = 32767;
-    }
-    else if (average < -32768)
-    {
-        average = -32768;
-    }
-
-    return (int16_t)average;
+    return (int32_t)((scaled - (int64_t)(count / 2U)) / (int64_t)count);
 }
 
 /*
- * 使用 10 ms 固定采样周期做梯形/矩形积分。
- * remainder 保存不足 1 个 0.001 deg 的余量，避免整数截断长期累积误差。
+ * 使用 10 ms 固定采样周期积分。
+ * remainder 以 Q8 原始计数为单位保存不足 1 个 0.001 deg 的余量。
+ *
+ * 静止锁定：
+ * - 当扣除零点后的值落在 ±4 个原始计数（约 ±0.014 deg/s）内时，
+ *   认为角速度是零漂/噪声，本次不积分，角度保持不变。
+ * - 每个静止周期让 Q8 零点向当前原始值移动 1/256 个计数，
+ *   可以缓慢跟踪温度引起的零偏变化。
+ * - 一旦角速度超过锁定阈值，立即恢复正常积分。
  */
 static int16_t Gyro_UpdateAngle(
     int16_t raw_rate,
-    int16_t zero_offset,
     int32_t* angle_mdeg,
-    int32_t* remainder)
+    int32_t* remainder_q8)
 {
-    int32_t corrected = (int32_t)raw_rate - (int32_t)zero_offset;
-    int32_t total;
+    int32_t raw_q8 = (int32_t)raw_rate * GYRO_RATE_Q8_SCALE;
+    int32_t corrected_q8 = raw_q8 - gyro_zero_offset_q8;
+    int32_t total_q8;
+    int32_t tracking_step = 0;
 
-    if (corrected > 32767L)
+    if ((corrected_q8 >= -GYRO_ZERO_LOCK_Q8) &&
+        (corrected_q8 <= GYRO_ZERO_LOCK_Q8))
     {
-        corrected = 32767L;
-    }
-    else if (corrected < -32768L)
-    {
-        corrected = -32768L;
+        gyro_stationary = 1U;
+        *remainder_q8 = 0;
+
+        if (corrected_q8 > 0L)
+        {
+            tracking_step = 1;
+        }
+        else if (corrected_q8 < 0L)
+        {
+            tracking_step = -1;
+        }
+
+        gyro_zero_offset_q8 += tracking_step;
+        gyro_zero_tracking_updates++;
+        gyro_zero_offset_raw = Gyro_RoundDivideToInt16(
+            gyro_zero_offset_q8, GYRO_RATE_Q8_SCALE);
+        gyro_rate_raw_calibrated = 0;
+        return 0;
     }
 
-    total = corrected + *remainder;
-    *angle_mdeg += total / GYRO_INTEGRATOR_DIVISOR;
-    *remainder = total % GYRO_INTEGRATOR_DIVISOR;
+    gyro_stationary = 0U;
+    total_q8 = corrected_q8 + *remainder_q8;
+    *angle_mdeg += total_q8 / GYRO_INTEGRATOR_DIVISOR_Q8;
+    *remainder_q8 = total_q8 % GYRO_INTEGRATOR_DIVISOR_Q8;
 
-    return (int16_t)corrected;
+    return Gyro_RoundDivideToInt16(corrected_q8, GYRO_RATE_Q8_SCALE);
 }
 
 /* 静止采样 100 次并求平均，作为陀螺仪零点原始值 */
@@ -173,6 +222,7 @@ static HAL_StatusTypeDef Gyro_CalibrateZeroOffset(uint32_t* last_wake)
     gyro_zero_cal_samples = 0U;
     gyro_cal_result = HAL_BUSY;
     gyro_rate_raw_calibrated = 0;
+    gyro_stationary = 0U;
 
     while ((valid_count < GYRO_CAL_SAMPLE_COUNT) &&
            (attempts < GYRO_CAL_MAX_ATTEMPTS))
@@ -202,7 +252,11 @@ static HAL_StatusTypeDef Gyro_CalibrateZeroOffset(uint32_t* last_wake)
         return HAL_TIMEOUT;
     }
 
-    gyro_zero_offset_raw = Gyro_RoundAverage(sum, valid_count);
+    gyro_zero_offset_q8 = Gyro_RoundAverageQ8(sum, valid_count);
+    gyro_zero_offset_raw = Gyro_RoundDivideToInt16(
+        gyro_zero_offset_q8, GYRO_RATE_Q8_SCALE);
+    gyro_zero_tracking_updates = 0;
+    gyro_stationary = 1U;
     gyro_rate_raw_calibrated = 0;
     gyro_angle_mdeg = 0;
     gyro_angle_display_mdeg = 0;
@@ -395,7 +449,6 @@ static void task_main(void const* argument)
             {
                 corrected_rate = Gyro_UpdateAngle(
                     rate_raw,
-                    gyro_zero_offset_raw,
                     &local_angle_mdeg,
                     &local_remainder);
                 display_angle_mdeg =
