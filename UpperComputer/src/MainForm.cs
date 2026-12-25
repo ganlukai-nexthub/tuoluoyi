@@ -78,7 +78,7 @@ namespace GyroUpperComputer
             Controls.Add(title);
 
             Label subtitle = new Label();
-            subtitle.Text = "XV7001BB · CAN 1 Mbps · 100 Hz";
+            subtitle.Text = "XV7001BB · CAN 1 Mbps · 100 Hz · 积分角度与角速度 ×4 标定";
             subtitle.ForeColor = MutedColor;
             subtitle.Location = new Point(33, 66);
             subtitle.Size = new Size(420, 22);
@@ -220,7 +220,8 @@ namespace GyroUpperComputer
             angleScaleInput.Increment = 0.01M;
             angleScaleInput.Minimum = 0.10M;
             angleScaleInput.Maximum = 10.00M;
-            angleScaleInput.Value = 1.00M;
+            // Total multiplier, not an extra multiplier on top of ×4.
+            angleScaleInput.Value = 4.00M;
             angleScaleInput.Location = new Point(200, 109);
             angleScaleInput.Size = new Size(72, 27);
             angleScaleInput.BackColor = Color.FromArgb(15, 24, 36);
@@ -313,14 +314,15 @@ namespace GyroUpperComputer
             int[] rates = new int[]
             {
                 9600, 19200, 38400, 57600, 115200,
-                230400, 460800, 921600
+                230400, 460800, 921600, 2000000
             };
 
             foreach (int rate in rates)
             {
                 baudCombo.Items.Add(rate);
             }
-            baudCombo.SelectedItem = 115200;
+            // Matches the verified vendor USBtoCAN setting (serial 2000000).
+            baudCombo.SelectedItem = 2000000;
         }
 
         private void RefreshPorts()
@@ -481,7 +483,9 @@ namespace GyroUpperComputer
         private void Client_FrameReceived(GyroFrame frame)
         {
             double displayedRate = stabilizer.Process(frame.AngularRateDps);
-            double continuousAngle = angleUnwrapper.Process(frame.AngleDegrees);
+            // Unwrap the firmware's reported -180..+180 angle first, then the
+            // unwrapper's default scale 4 converts accumulated angle to truth.
+            double continuousAngle = angleUnwrapper.Process(frame.ReportedAngleDegrees);
             int count = Interlocked.Increment(ref frameCount);
 
             if (uiThrottle.ElapsedMilliseconds < 25)
@@ -519,7 +523,8 @@ namespace GyroUpperComputer
             double roundedRate = RateStabilizer.RoundForDisplay(displayedRate);
             rateValueLabel.Text = roundedRate.ToString("0.00", CultureInfo.InvariantCulture);
 
-            if (Math.Abs((int)frame.AngularRateRaw) >= 27600)
+            // Corrected scale is 70 raw/(deg/s): 6900 raw is about 98.6 deg/s.
+            if (Math.Abs((int)frame.AngularRateRaw) >= 6900)
             {
                 rateStateLabel.Text = "接近量程 · 请放慢转动";
                 rateStateLabel.ForeColor = ErrorColor;
@@ -537,7 +542,7 @@ namespace GyroUpperComputer
 
             rawRateLabel.Text = string.Format(
                 CultureInfo.InvariantCulture,
-                "设备原始角速度：{0} / 280 = {1:0.000} °/s",
+                "设备原始角速度：{0} / 70 = {1:0.000} °/s（已按×4修正）",
                 frame.AngularRateRaw,
                 frame.AngularRateDps);
 

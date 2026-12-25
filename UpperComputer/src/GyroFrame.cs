@@ -4,12 +4,17 @@ namespace GyroUpperComputer
 {
     /// <summary>
     /// Decoded 0x120 gyroscope payload.
-    /// Layout: int32 angle (0.001 deg), int16 rate raw, int16 temperature raw.
+    /// Layout: int32 reported angle (0.001 deg before the bench ×4 calibration),
+    /// int16 rate raw, int16 temperature raw.
     /// </summary>
     public sealed class GyroFrame
     {
         public const int CanId = 0x120;
-        public const double RateCountsPerDps = 280.0;
+        // Bench calibration: the old firmware/280 path under-reports angular
+        // rate and integrated angle by four.  The corrected effective scale is
+        // 280 / 4 = 70 raw counts per deg/s.
+        public const double CalibrationFactor = 4.0;
+        public const double RateCountsPerDps = 280.0 / CalibrationFactor;
 
         public int AngleMillidegrees { get; private set; }
         public short AngularRateRaw { get; private set; }
@@ -23,6 +28,17 @@ namespace GyroUpperComputer
         public double AngularRateDps
         {
             get { return AngularRateRaw / RateCountsPerDps; }
+        }
+
+        /// <summary>
+        /// Raw firmware angle in the old nominal degrees. Unwrapping must keep
+        /// using this value because the firmware still transmits -180..+180
+        /// in its uncalibrated units. AngleUnwrapper applies the ×4 factor only
+        /// after it has reconstructed continuous turns.
+        /// </summary>
+        public double ReportedAngleDegrees
+        {
+            get { return AngleDegrees; }
         }
 
         public double TemperatureCelsius

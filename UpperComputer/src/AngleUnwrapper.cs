@@ -14,7 +14,9 @@ namespace GyroUpperComputer
         private bool initialized;
         private double lastWrappedDegrees;
         private double continuousDegrees;
-        private double scale = 1.0;
+        // Total display calibration applied after unwrapping. The bench
+        // mentor confirmed ×4 for the old firmware's under-reported angle.
+        private double scale = 4.0;
 
         public double ContinuousDegrees
         {
