@@ -5,23 +5,23 @@
 #define XV7001BB_I2C_DISABLE  0x00U
 
 /*
- * ³õÊ¼»¯Õï¶Ï±äÁ¿£¬½ö¹©µ÷ÊÔÆ÷ Watch ´°¿Ú¹Û²ì£º
- * stage = 1£ºÕıÔÚ³õÊ¼»¯ SPI
- * stage = 2£ºÕıÔÚ·¢ËÍÈí¼ş¸´Î»
- * stage = 3£ºÕıÔÚĞ´ IFCtl
- * stage = 4£ºÕıÔÚ»Ø¶Á IFCtl
- * stage = 5£ºIFCtl »Ø¶ÁÖµ²»Æ¥Åä
- * stage = 6£ºÕıÔÚ·¢ËÍ Sleep-out
- * stage = 7£ºÕıÔÚÂÖÑ¯×´Ì¬¼Ä´æÆ÷
- * stage = 8£º³õÊ¼»¯Íê³É
- * stage = 9£ºµÈ´ı×´Ì¬¾ÍĞ÷³¬Ê±
+ * åˆå§‹åŒ–è¯Šæ–­å˜é‡ï¼Œä»…ä¾›è°ƒè¯•å™¨ Watch çª—å£è§‚å¯Ÿï¼š
+ * stage = 1ï¼šæ­£åœ¨åˆå§‹åŒ– SPI
+ * stage = 2ï¼šæ­£åœ¨å‘é€è½¯ä»¶å¤ä½
+ * stage = 3ï¼šæ­£åœ¨å†™ IFCtl
+ * stage = 4ï¼šæ­£åœ¨å›è¯» IFCtl
+ * stage = 5ï¼šIFCtl å›è¯»å€¼ä¸åŒ¹é…
+ * stage = 6ï¼šæ­£åœ¨å‘é€ Sleep-out
+ * stage = 7ï¼šæ­£åœ¨è½®è¯¢çŠ¶æ€å¯„å­˜å™¨
+ * stage = 8ï¼šåˆå§‹åŒ–å®Œæˆ
+ * stage = 9ï¼šç­‰å¾…çŠ¶æ€å°±ç»ªè¶…æ—¶
  */
 volatile uint8_t xv_init_stage = 0U;
 volatile uint8_t xv_ifctl_readback = 0xFFU;
 volatile uint8_t xv_status_readback = 0xFFU;
 volatile uint8_t xv_status_poll_count = 0U;
 
-/* Ö»ÔÊĞí·ÃÎÊÊÖ²á¶¨ÒåµÄÓÃ»§¼Ä´æÆ÷£¬±ÜÃâÎóĞ´±£ÁôµØÖ· */
+/* åªå…è®¸è®¿é—®æ‰‹å†Œå®šä¹‰çš„ç”¨æˆ·å¯„å­˜å™¨ï¼Œé¿å…è¯¯å†™ä¿ç•™åœ°å€ */
 static uint8_t XV7001bb_IsReadableRegister(uint8_t reg)
 {
     switch (reg)
@@ -57,7 +57,7 @@ static uint8_t XV7001bb_IsWritableRegister(uint8_t reg)
     }
 }
 
-/* ·¢ËÍÖ»°üº¬ÃüÁîµØÖ·µÄµ¥×Ö½ÚÃüÁî */
+/* å‘é€åªåŒ…å«å‘½ä»¤åœ°å€çš„å•å­—èŠ‚å‘½ä»¤ */
 static HAL_StatusTypeDef XV7001bb_WriteCommand(uint8_t command)
 {
     uint8_t tx[1] = { command };
@@ -76,7 +76,7 @@ HAL_StatusTypeDef XV7001bb_WriteData(uint8_t reg, uint8_t value)
         return HAL_ERROR;
     }
 
-    /* µÚÒ»×Ö½Ú×î¸ßÎ»Îª 0 ±íÊ¾Ğ´£¬µÚ¶ş×Ö½ÚÎªĞ´ÈëµÄÊı¾İ */
+    /* ç¬¬ä¸€å­—èŠ‚æœ€é«˜ä½ä¸º 0 è¡¨ç¤ºå†™ï¼Œç¬¬äºŒå­—èŠ‚ä¸ºå†™å…¥çš„æ•°æ® */
     tx[0] = reg;
     tx[1] = value;
 
@@ -95,8 +95,8 @@ HAL_StatusTypeDef XV7001bb_ReadReg(uint8_t reg, uint8_t* value)
     }
 
     /*
-     * µÚÒ»×Ö½Ú£º¶ÁÃüÁî + ¼Ä´æÆ÷µØÖ·
-     * µÚ¶ş×Ö½Ú£ºÌá¹©Ê±ÖÓ£¬½ÓÊÕ·µ»ØÊı¾İ
+     * ç¬¬ä¸€å­—èŠ‚ï¼šè¯»å‘½ä»¤ + å¯„å­˜å™¨åœ°å€
+     * ç¬¬äºŒå­—èŠ‚ï¼šæä¾›æ—¶é’Ÿï¼Œæ¥æ”¶è¿”å›æ•°æ®
      */
     tx[0] = XV7001BB_SPI_READ_BIT | reg;
     tx[1] = 0x00U;
@@ -132,8 +132,8 @@ HAL_StatusTypeDef XV7001bb_ReadTmp(int16_t* raw_code)
     }
 
     /*
-     * Ä¬ÈÏ 12 Î»Êä³ö£ºrx[1] = D[11:4]£¬rx[2] ¸ß 4 Î» = D[3:0]¡£
-     * ºÏ³ÉÎªÔ­Ê¼ 16 Î»²¹Âëºó³ıÒÔ 16£¬µÃµ½ÓĞ·ûºÅ 12 Î»ÂëÖµ¡£
+     * é»˜è®¤ 12 ä½è¾“å‡ºï¼šrx[1] = D[11:4]ï¼Œrx[2] é«˜ 4 ä½ = D[3:0]ã€‚
+     * åˆæˆä¸ºåŸå§‹ 16 ä½è¡¥ç åé™¤ä»¥ 16ï¼Œå¾—åˆ°æœ‰ç¬¦å· 12 ä½ç å€¼ã€‚
      */
     packed = (int16_t)(((uint16_t)rx[1] << 8U) | (uint16_t)rx[2]);
     *raw_code = (int16_t)(packed / 16);
@@ -141,27 +141,33 @@ HAL_StatusTypeDef XV7001bb_ReadTmp(int16_t* raw_code)
     return HAL_OK;
 }
 
-HAL_StatusTypeDef XV7001bb_ReadAngle(int16_t* raw_rate)
+HAL_StatusTypeDef XV7001bb_ReadAngle(int32_t* raw_rate)
 {
-    uint8_t tx[3] = {
-        XV7001BB_SPI_READ_BIT | XV7001BB_REG_RATE_READ, 0x00U, 0x00U
+    uint8_t tx[4] = {
+        XV7001BB_SPI_READ_BIT | XV7001BB_REG_RATE_READ, 0x00U, 0x00U, 0x00U
     };
-    uint8_t rx[3] = { 0U };
+    uint8_t rx[4] = { 0U };
     HAL_StatusTypeDef result;
+    uint32_t raw24;
 
     if (raw_rate == NULL)
     {
         return HAL_ERROR;
     }
 
-    result = TrainingSPI_TransferSelected(tx, rx, 3U);
+    result = TrainingSPI_TransferSelected(tx, rx, 4U);
     if (result != HAL_OK)
     {
         return result;
     }
 
-    /* Ä¬ÈÏ 16 Î»Êä³ö£ºrx[1] = D[15:8]£¬rx[2] = D[7:0] */
-    *raw_rate = (int16_t)(((uint16_t)rx[1] << 8U) | (uint16_t)rx[2]);
+    /* 24-bit normal read: rx[1]=D[23:16], rx[2]=D[15:8], rx[3]=D[7:0]. */
+    raw24 = ((uint32_t)rx[1] << 16U) |
+            ((uint32_t)rx[2] << 8U) |
+            (uint32_t)rx[3];
+    if ((raw24 & 0x00800000UL) != 0UL)
+        raw24 |= 0xFF000000UL;
+    *raw_rate = (int32_t)raw24;
 
     return HAL_OK;
 }
@@ -173,7 +179,7 @@ HAL_StatusTypeDef XV7001bb_SleepIn(void)
     result = XV7001bb_WriteCommand(XV7001BB_REG_SLEEP_IN);
     if (result == HAL_OK)
     {
-        HAL_Delay(1U); /* tSLPIN ×îĞ¡ 10 us */
+        HAL_Delay(1U); /* tSLPIN æœ€å° 10 us */
     }
 
     return result;
@@ -186,7 +192,7 @@ HAL_StatusTypeDef XV7001bb_SleepOut(void)
     result = XV7001bb_WriteCommand(XV7001BB_REG_SLEEP_OUT);
     if (result == HAL_OK)
     {
-        HAL_Delay(1U); /* tSLPOUT ×îĞ¡ 10 us */
+        HAL_Delay(1U); /* tSLPOUT æœ€å° 10 us */
     }
 
     return result;
@@ -199,7 +205,7 @@ HAL_StatusTypeDef XV7001bb_Reset(void)
     result = XV7001bb_WriteCommand(XV7001BB_REG_RESET);
     if (result == HAL_OK)
     {
-        HAL_Delay(1U); /* tSWRST ×îĞ¡ 10 us */
+        HAL_Delay(1U); /* tSWRST æœ€å° 10 us */
     }
 
     return result;
@@ -210,6 +216,8 @@ HAL_StatusTypeDef XV7001bb_Init(void)
     HAL_StatusTypeDef result;
     uint8_t ifctl = 0U;
     uint8_t status = 0U;
+    uint8_t lpf_readback = 0U;
+    uint8_t outctl_readback = 0U;
     uint8_t retry;
 
     xv_init_stage = 1U;
@@ -219,9 +227,9 @@ HAL_StatusTypeDef XV7001bb_Init(void)
         return result;
     }
 
-    HAL_Delay(1U); /* ÉÏµçºó´®¿ÚÍ¨ĞÅµÈ´ıÊ±¼ä tIF Îª 1 ms */
+    HAL_Delay(1U); /* ä¸Šç”µåä¸²å£é€šä¿¡ç­‰å¾…æ—¶é—´ tIF ä¸º 1 ms */
 
-    /* ¸´Î»µ½ÊÖ²áÄ¬ÈÏÅäÖÃ£¬±ÜÃâÖ®Ç°µ÷ÊÔÁôÏÂµÄÄ£Ê½Ó°Ïì±¾´Î³õÊ¼»¯ */
+    /* å¤ä½åˆ°æ‰‹å†Œé»˜è®¤é…ç½®ï¼Œé¿å…ä¹‹å‰è°ƒè¯•ç•™ä¸‹çš„æ¨¡å¼å½±å“æœ¬æ¬¡åˆå§‹åŒ– */
     xv_init_stage = 2U;
     result = XV7001bb_Reset();
     if (result != HAL_OK)
@@ -229,7 +237,7 @@ HAL_StatusTypeDef XV7001bb_Init(void)
         return result;
     }
 
-    /* SPISel = 0 Ñ¡Ôñ 4 Ïß SPI£¬I2C_EN = 0 ¹Ø±Õ I2C */
+    /* SPISel = 0 é€‰æ‹© 4 çº¿ SPIï¼ŒI2C_EN = 0 å…³é—­ I2C */
     xv_init_stage = 3U;
     result = XV7001bb_WriteData(XV7001BB_REG_IFCTL, XV7001BB_I2C_DISABLE);
     if (result != HAL_OK)
@@ -252,7 +260,36 @@ HAL_StatusTypeDef XV7001bb_Init(void)
         return HAL_ERROR;
     }
 
-    /* ÍË³öĞİÃß»ò´ı»ú£¬½øÈëÕı³£¹¤×÷×´Ì¬ */
+    /* ç¡¬ä»¶æ•°å­—ä½é€šï¼šäºŒé˜¶ï¼Œæˆªæ­¢é¢‘ç‡35 Hzã€‚ */
+    result = XV7001bb_WriteData(
+        XV7001BB_REG_DSPCTL2, XV7001BB_DSPCTL2_LPF_2ND_35HZ);
+    if (result != HAL_OK)
+    {
+        return result;
+    }
+    HAL_Delay(1U);
+    result = XV7001bb_ReadReg(XV7001BB_REG_DSPCTL2, &lpf_readback);
+    if (result != HAL_OK ||
+        lpf_readback != XV7001BB_DSPCTL2_LPF_2ND_35HZ)
+    {
+        return HAL_ERROR;
+    }
+
+    /* è§’é€Ÿåº¦24ä½äºŒè¿›åˆ¶è¡¥ç è¾“å‡ºï¼Œä¿ç•™bit0é»˜è®¤å€¼1ï¼Œæ•…å†™0x05ã€‚ */
+    result = XV7001bb_WriteData(
+        XV7001BB_REG_OUTCTL1, XV7001BB_OUTCTL1_24BIT);
+    if (result != HAL_OK)
+    {
+        return result;
+    }
+    HAL_Delay(1U);
+    result = XV7001bb_ReadReg(XV7001BB_REG_OUTCTL1, &outctl_readback);
+    if (result != HAL_OK || outctl_readback != XV7001BB_OUTCTL1_24BIT)
+    {
+        return HAL_ERROR;
+    }
+
+    /* é€€å‡ºä¼‘çœ æˆ–å¾…æœºï¼Œè¿›å…¥æ­£å¸¸å·¥ä½œçŠ¶æ€ */
     xv_init_stage = 6U;
     result = XV7001bb_SleepOut();
     if (result != HAL_OK)
@@ -261,8 +298,8 @@ HAL_StatusTypeDef XV7001bb_Init(void)
     }
 
     /*
-     * ÉÏµçºóÎÂ¶ÈÊı¾İ×î³¤ 80 ms ¿ÉÓÃ£¬½ÇËÙ¶ÈÊä³ö×î³¤ 200 ms ÎÈ¶¨¡£
-     * ÂÖÑ¯×´Ì¬¼Ä´æÆ÷£¬Ö±µ½ÎÂ¶È¿É¶ÁÇÒĞ¾Æ¬ÒÑÍË³öĞİÃß¡¢½øÈëÕı³£¹¤×÷×´Ì¬¡£
+     * ä¸Šç”µåæ¸©åº¦æ•°æ®æœ€é•¿ 80 ms å¯ç”¨ï¼Œè§’é€Ÿåº¦è¾“å‡ºæœ€é•¿ 200 ms ç¨³å®šã€‚
+     * è½®è¯¢çŠ¶æ€å¯„å­˜å™¨ï¼Œç›´åˆ°æ¸©åº¦å¯è¯»ä¸”èŠ¯ç‰‡å·²é€€å‡ºä¼‘çœ ã€è¿›å…¥æ­£å¸¸å·¥ä½œçŠ¶æ€ã€‚
      */
     xv_init_stage = 7U;
     for (retry = 0U; retry < 30U; retry++)

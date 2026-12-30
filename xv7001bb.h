@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stm32f1xx_hal.h>
 
-/* ÓÃ»§ÃüÁî¼Ä´æÆ÷µØÖ· */
+/* ç”¨æˆ·å‘½ä»¤å¯„å­˜å™¨åœ°å€ */
 #define XV7001BB_REG_DSPCTL1   0x01U
 #define XV7001BB_REG_DSPCTL2   0x02U
 #define XV7001BB_REG_DSPCTL3   0x03U
@@ -19,7 +19,7 @@
 #define XV7001BB_REG_TS_FORMAT 0x1CU
 #define XV7001BB_REG_IFCTL     0x1FU
 
-/* ×´Ì¬¼Ä´æÆ÷Î»¶¨Òå */
+/* çŠ¶æ€å¯„å­˜å™¨ä½å®šä¹‰ */
 #define XV7001BB_STATUS_TEMP_READY 0x08U
 #define XV7001BB_STATUS_MODE_MASK  0x07U
 #define XV7001BB_STATUS_POWER_ON   0x04U
@@ -27,34 +27,37 @@
 #define XV7001BB_STATUS_SLEEP      0x00U
 #define XV7001BB_STATUS_ACTIVE     0x01U
 
-/* Ä¬ÈÏÊä³ö¸ñÊ½ÏÂµÄµäĞÍ»»Ëã²ÎÊı */
-#define XV7001BB_RATE_LSB_PER_DPS 280
+/* é»˜è®¤è¾“å‡ºæ ¼å¼ä¸‹çš„å…¸å‹æ¢ç®—å‚æ•° */
+#define XV7001BB_RATE_LSB_PER_DPS_16 280
+#define XV7001BB_RATE_LSB_PER_DPS_24 71680
+#define XV7001BB_OUTCTL1_24BIT 0x05U
+#define XV7001BB_DSPCTL2_LPF_2ND_35HZ 0x01U
 #define XV7001BB_TEMP_25C_CODE    400
 #define XV7001BB_TEMP_LSB_PER_C   16
 
-/* ³õÊ¼»¯ SPI ºÍ´«¸ĞÆ÷£¬²¢µÈ´ıÎÂ¶È¡¢½ÇËÙ¶ÈÊı¾İ¿ÉÓÃ */
+/* åˆå§‹åŒ– SPI å’Œä¼ æ„Ÿå™¨ï¼Œå¹¶ç­‰å¾…æ¸©åº¦ã€è§’é€Ÿåº¦æ•°æ®å¯ç”¨ */
 HAL_StatusTypeDef XV7001bb_Init(void);
 
-/* Ïò¿ÉĞ´¼Ä´æÆ÷Ğ´ÈëÒ»¸ö×Ö½Ú */
+/* å‘å¯å†™å¯„å­˜å™¨å†™å…¥ä¸€ä¸ªå­—èŠ‚ */
 HAL_StatusTypeDef XV7001bb_WriteData(uint8_t reg, uint8_t value);
 
-/* ´Ó¿É¶Á¼Ä´æÆ÷¶ÁÈ¡Ò»¸ö×Ö½Ú */
+/* ä»å¯è¯»å¯„å­˜å™¨è¯»å–ä¸€ä¸ªå­—èŠ‚ */
 HAL_StatusTypeDef XV7001bb_ReadReg(uint8_t reg, uint8_t* value);
 
 /*
- * ¶ÁÈ¡ÎÂ¶ÈÔ­Ê¼ÂëÖµ¡£
- * Ä¬ÈÏ 12 Î»Êä³ö£¬25 ÉãÊÏ¶È¸½½üµäĞÍÖµÎª 400£¬
- * Ã¿±ä»¯ 16 ¸öÂëÖµÔ¼¶ÔÓ¦µ±Ç°ÎÂ¶È±ä»¯ 1 ÉãÊÏ¶È¡£
+ * è¯»å–æ¸©åº¦åŸå§‹ç å€¼ã€‚
+ * é»˜è®¤ 12 ä½è¾“å‡ºï¼Œ25 æ‘„æ°åº¦é™„è¿‘å…¸å‹å€¼ä¸º 400ï¼Œ
+ * æ¯å˜åŒ– 16 ä¸ªç å€¼çº¦å¯¹åº”å½“å‰æ¸©åº¦å˜åŒ– 1 æ‘„æ°åº¦ã€‚
  */
 HAL_StatusTypeDef XV7001bb_ReadTmp(int16_t* raw_code);
 
 /*
- * ¶ÁÈ¡½ÇËÙ¶ÈÔ­Ê¼ÂëÖµ¡£
- * Ä¬ÈÏ 16 Î»¶ş½øÖÆ²¹ÂëÊä³ö£¬280 LSB ¶ÔÓ¦ 1 deg/s¡£
+ * è¯»å–è§’é€Ÿåº¦åŸå§‹ç å€¼ã€‚
+ * é»˜è®¤ 16 ä½äºŒè¿›åˆ¶è¡¥ç è¾“å‡ºï¼Œ280 LSB å¯¹åº” 1 deg/sã€‚
  */
-HAL_StatusTypeDef XV7001bb_ReadAngle(int16_t* raw_rate);
+HAL_StatusTypeDef XV7001bb_ReadAngle(int32_t* raw_rate);
 
-/* Ä£Ê½¿ØÖÆºÍÈí¼ş¸´Î»ÃüÁî */
+/* æ¨¡å¼æ§åˆ¶å’Œè½¯ä»¶å¤ä½å‘½ä»¤ */
 HAL_StatusTypeDef XV7001bb_SleepIn(void);
 HAL_StatusTypeDef XV7001bb_SleepOut(void);
 HAL_StatusTypeDef XV7001bb_Reset(void);

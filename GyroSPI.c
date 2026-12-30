@@ -1,46 +1,65 @@
 #include <stm32f1xx_hal.h>
 #include <../CMSIS_RTOS/cmsis_os.h>
+#include <task.h>
 #include "spi.h"
 #include "can.h"
 #include "xv7001bb.h"
 
-/* µÚÁù²½²ÉÑùºÍ¿ØÖÆ²ÎÊı */
+/* ç¬¬å…­æ­¥é‡‡æ ·å’Œæ§åˆ¶å‚æ•° */
 #define GYRO_SAMPLE_PERIOD_MS       10U
 #define GYRO_CAL_SAMPLE_COUNT       100U
 #define GYRO_CAL_MAX_ATTEMPTS       200U
 #define GYRO_STATUS_DIVIDER         100U
 #define GYRO_HALF_TURN_MDEG         180000L
 #define GYRO_FULL_TURN_MDEG         360000L
-#define GYRO_RATE_Q8_SCALE          256L
-#define GYRO_ZERO_LOCK_RAW          140L
+#define GYRO_RATE_Q8_SCALE          256LL
+/* Raw 24-bit output is still compared on the physical rate scale:
+ * 0.5 deg/s = 140*256 raw24 counts. The requested calibration factor
+ * 71680/4 = 17920 only changes the angle-per-raw integration scale. */
+#define GYRO_ZERO_LOCK_RAW          (140LL * 256LL)
 #define GYRO_ZERO_LOCK_Q8           (GYRO_ZERO_LOCK_RAW * GYRO_RATE_Q8_SCALE)
-#define GYRO_ZERO_TRACK_DIVISOR     64L
-#define GYRO_INTEGRATOR_DIVISOR_Q8  (28L * GYRO_RATE_Q8_SCALE)
+#define GYRO_ZERO_TRACK_DIVISOR     64LL
+#define GYRO_INTEGRATOR_DIVISOR_Q8  (28LL * 64LL * GYRO_RATE_Q8_SCALE)
+#define GYRO_MOTION_CONFIRM_SAMPLES 10U
 
 /*
- * ½ÇËÙ¶È»ı·Ö¹ØÏµ£º
+ * Motor holding current can inject large, bipolar rate spikes into the
+ * shaft-mounted gyro even when the encoder is stationary. Do not integrate
+ * a sample until ten consecutive samples above the zero-lock band agree
+ * in sign. Pending samples are retained and integrated together when the
+ * motion is confirmed, so genuine rotation keeps its full angular travel.
+ */
+static int8_t gyro_motion_sign = 0;
+static uint8_t gyro_motion_confirm_count = 0U;
+static uint8_t gyro_motion_confirmed = 0U;
+static int64_t gyro_pending_q8 = 0;
+
+/*
+ * è§’é€Ÿåº¦ç§¯åˆ†å…³ç³»ï¼š
  * 280 LSB/(deg/s) * 10 ms = 0.28 LSB/0.001 deg
- * ËùÒÔÃ¿¸ö²ÉÑùÖÜÆÚ£¬½Ç¶ÈÔöÁ¿£¨0.001 deg£©= Ğ£×¼ºóµÄÔ­Ê¼Öµ / 28¡£
- * ÁãµãÆ«ÒÆºÍ»ı·ÖÓàÁ¿Ê¹ÓÃ Q8 ¶¨µãÊı£¬±£Áô 1/256 ¸öÔ­Ê¼¼ÆÊıµÄ¾«¶È¡£
- * ¾²Ö¹Ê±½ÇËÙ¶ÈÂäÔÚ ¡À140 ¸öÔ­Ê¼¼ÆÊıÄÚ£¬½Ç¶ÈËø¶¨ÇÒÁãµã³ÖĞø¸ú×Ù£¬·ÀÖ¹ÎÂÆ¯ÀÛ»ı¡£
+ * æ‰€ä»¥æ¯ä¸ªé‡‡æ ·å‘¨æœŸï¼Œè§’åº¦å¢é‡ï¼ˆ0.001 degï¼‰= æ ¡å‡†åçš„åŸå§‹å€¼ / 28ã€‚
+ * é›¶ç‚¹åç§»å’Œç§¯åˆ†ä½™é‡ä½¿ç”¨ Q8 å®šç‚¹æ•°ï¼Œä¿ç•™ 1/256 ä¸ªåŸå§‹è®¡æ•°çš„ç²¾åº¦ã€‚
+ * é™æ­¢æ—¶è§’é€Ÿåº¦è½åœ¨ Â±140 ä¸ªåŸå§‹è®¡æ•°å†…ï¼Œè§’åº¦é”å®šä¸”é›¶ç‚¹æŒç»­è·Ÿè¸ªï¼Œé˜²æ­¢æ¸©æ¼‚ç´¯ç§¯ã€‚
  */
 
-/* CAN Ó¦ÓÃ²ãĞ­Òé£¬¿É°´ÉÏÎ»»úÒªÇóÍ³Ò»ĞŞ¸Ä */
+/* CAN åº”ç”¨å±‚åè®®ï¼Œå¯æŒ‰ä¸Šä½æœºè¦æ±‚ç»Ÿä¸€ä¿®æ”¹ */
 #define CAN_ID_GYRO_DATA            0x120U
 #define CAN_ID_GYRO_COMMAND         0x121U
 #define CAN_ID_GYRO_COMMAND_LEGACY  0x123U
 #define CAN_CMD_ZERO_CALIBRATE      0x01U
+#define CAN_CMD_PRECISION_TRIM_ON   0x02U
+#define CAN_CMD_PRECISION_TRIM_OFF  0x03U
 #define CAN_GYRO_DATA_LENGTH        8U
 
 /*
- * Æô¶¯½×¶ÎÕï¶Ï£º
- * 1 = ¿ªÊ¼´´½¨ÈÎÎñ£¬2 = LED ÈÎÎñ´´½¨³É¹¦£¬3 = Ö÷ÈÎÎñ´´½¨³É¹¦£¬
- * 4 = CAN ³õÊ¼»¯½áÊø£¬5 = CAN ·¢ËÍÈÎÎñ´´½¨³É¹¦£¬
- * 6 = CAN ½ÓÊÕÈÎÎñ´´½¨³É¹¦£¬7 = Æô¶¯µ÷¶ÈÆ÷¡£
+ * å¯åŠ¨é˜¶æ®µè¯Šæ–­ï¼š
+ * 1 = å¼€å§‹åˆ›å»ºä»»åŠ¡ï¼Œ2 = LED ä»»åŠ¡åˆ›å»ºæˆåŠŸï¼Œ3 = ä¸»ä»»åŠ¡åˆ›å»ºæˆåŠŸï¼Œ
+ * 4 = CAN åˆå§‹åŒ–ç»“æŸï¼Œ5 = CAN å‘é€ä»»åŠ¡åˆ›å»ºæˆåŠŸï¼Œ
+ * 6 = CAN æ¥æ”¶ä»»åŠ¡åˆ›å»ºæˆåŠŸï¼Œ7 = å¯åŠ¨è°ƒåº¦å™¨ã€‚
  */
 volatile uint8_t app_start_stage = 0U;
 
-/* ±£ÁôµÚËÄ²½µÄµ÷ÊÔ±äÁ¿ */
+/* ä¿ç•™ç¬¬å››æ­¥çš„è°ƒè¯•å˜é‡ */
 volatile HAL_StatusTypeDef spi_init_result = HAL_ERROR;
 volatile HAL_StatusTypeDef spi_send_result = HAL_ERROR;
 volatile uint32_t apb1_hz = 0;
@@ -48,7 +67,7 @@ volatile HAL_StatusTypeDef can_init_result = HAL_ERROR;
 volatile HAL_StatusTypeDef can_send_result = HAL_ERROR;
 volatile HAL_StatusTypeDef can_rx_result = HAL_BUSY;
 
-/* CAN ÊÕ·¢Õï¶Ï±äÁ¿ */
+/* CAN æ”¶å‘è¯Šæ–­å˜é‡ */
 volatile uint32_t can_rx_id = 0;
 volatile uint8_t can_rx_data = 0;
 volatile uint8_t can_rx_length = 0;
@@ -59,7 +78,25 @@ volatile uint8_t can_rx_last_command = 0;
 volatile uint32_t can_tx_count = 0;
 volatile uint32_t can_tx_error_count = 0;
 
-/* XV7001BB ³õÊ¼»¯Õï¶Ï±äÁ¿£¬¿ÉÔÚµ÷ÊÔÆ÷ Watch ´°¿Ú¹Û²ì */
+/* HardFault/æ ˆæº¢å‡ºè¯Šæ–­å˜é‡ï¼Œå¯åœ¨è°ƒè¯•å™¨ Watch ä¸­æŸ¥çœ‹ */
+volatile uint32_t hardfault_r0 = 0;
+volatile uint32_t hardfault_r1 = 0;
+volatile uint32_t hardfault_r2 = 0;
+volatile uint32_t hardfault_r3 = 0;
+volatile uint32_t hardfault_r12 = 0;
+volatile uint32_t hardfault_lr = 0;
+volatile uint32_t hardfault_pc = 0;
+volatile uint32_t hardfault_psr = 0;
+volatile uint32_t hardfault_cfsr = 0;
+volatile uint32_t hardfault_hfsr = 0;
+volatile uint32_t hardfault_dfsr = 0;
+volatile uint32_t hardfault_afsr = 0;
+volatile uint32_t hardfault_bfar = 0;
+volatile uint32_t hardfault_mmfar = 0;
+volatile TaskHandle_t stack_overflow_task = NULL;
+volatile const char* stack_overflow_task_name = NULL;
+
+/* XV7001BB åˆå§‹åŒ–è¯Šæ–­å˜é‡ï¼Œå¯åœ¨è°ƒè¯•å™¨ Watch çª—å£è§‚å¯Ÿ */
 volatile uint32_t xv_init_attempts = 0;
 volatile HAL_StatusTypeDef xv_init_result = HAL_ERROR;
 volatile HAL_StatusTypeDef xv_status_result = HAL_ERROR;
@@ -67,16 +104,16 @@ volatile HAL_StatusTypeDef xv_tmp_result = HAL_ERROR;
 volatile HAL_StatusTypeDef xv_angle_result = HAL_ERROR;
 volatile uint8_t xv_status_value = 0;
 volatile int16_t xv_tmp_raw = 0;
-volatile int16_t xv_angle_raw = 0;
+volatile int32_t xv_angle_raw = 0;
 volatile uint32_t xv_sample_count = 0;
 
-/* ×ËÌ¬¼ÆËãºÍÁãµãĞ£×¼±äÁ¿ */
+/* å§¿æ€è®¡ç®—å’Œé›¶ç‚¹æ ¡å‡†å˜é‡ */
 volatile HAL_StatusTypeDef gyro_cal_result = HAL_ERROR;
 volatile uint8_t gyro_ready = 0;
 volatile uint8_t gyro_calibrated = 0;
 volatile uint8_t gyro_zero_cal_samples = 0;
-volatile int16_t gyro_zero_offset_raw = 0;
-volatile int32_t gyro_zero_offset_q8 = 0;
+volatile int32_t gyro_zero_offset_raw = 0;
+volatile int64_t gyro_zero_offset_q8 = 0;
 volatile uint8_t gyro_stationary = 0;
 volatile uint32_t gyro_zero_tracking_updates = 0;
 volatile int16_t gyro_rate_raw_calibrated = 0;
@@ -86,13 +123,15 @@ volatile int32_t gyro_integrator_remainder = 0;
 volatile uint32_t gyro_cal_count = 0;
 volatile uint32_t gyro_read_error_count = 0;
 volatile uint8_t gyro_zero_cal_request = 0;
+volatile uint32_t gyro_precision_trim_until_tick = 0;
 
 static void LED_Thread(void const* argument);
 static void task_main(void const* argument);
 static void task_can_tx(void const* argument);
 static void task_can_rx(void const* argument);
+static void HardFault_HandlerC(uint32_t* stack);
 
-/* ½«Á¬ĞøÀÛ¼Æ½Ç¶È»»Ëãµ½ -180.000¡«+180.000 deg */
+/* å°†è¿ç»­ç´¯è®¡è§’åº¦æ¢ç®—åˆ° -180.000ï½+180.000 deg */
 static int32_t Gyro_NormalizeAngleMdeg(int32_t angle_mdeg)
 {
     int32_t wrapped = angle_mdeg % GYRO_FULL_TURN_MDEG;
@@ -109,9 +148,9 @@ static int32_t Gyro_NormalizeAngleMdeg(int32_t angle_mdeg)
     return wrapped;
 }
 
-static int16_t Gyro_RoundDivideToInt16(int32_t value, int32_t divisor)
+static int16_t Gyro_RoundDivideToInt16(int64_t value, int32_t divisor)
 {
-    int32_t rounded;
+    int64_t rounded;
 
     if (divisor <= 0)
     {
@@ -139,7 +178,19 @@ static int16_t Gyro_RoundDivideToInt16(int32_t value, int32_t divisor)
     return (int16_t)rounded;
 }
 
-static int32_t Gyro_RoundAverageQ8(int32_t sum, uint32_t count)
+static int32_t Gyro_RoundDivideToInt32(int64_t value, int32_t divisor)
+{
+    int64_t rounded;
+    if (divisor <= 0) return 0;
+    rounded = (value >= 0)
+        ? (value + divisor / 2) / divisor
+        : (value - divisor / 2) / divisor;
+    if (rounded > 2147483647LL) rounded = 2147483647LL;
+    if (rounded < -2147483648LL) rounded = -2147483648LL;
+    return (int32_t)rounded;
+}
+
+static int64_t Gyro_RoundAverageQ8(int64_t sum, uint32_t count)
 {
     int64_t scaled;
 
@@ -151,45 +202,105 @@ static int32_t Gyro_RoundAverageQ8(int32_t sum, uint32_t count)
     scaled = (int64_t)sum * (int64_t)GYRO_RATE_Q8_SCALE;
     if (scaled >= 0)
     {
-        return (int32_t)((scaled + (int64_t)(count / 2U)) / (int64_t)count);
+        return (scaled + (int64_t)(count / 2U)) / (int64_t)count;
     }
 
-    return (int32_t)((scaled - (int64_t)(count / 2U)) / (int64_t)count);
+    return (scaled - (int64_t)(count / 2U)) / (int64_t)count;
 }
 
 /*
- * Ê¹ÓÃ 10 ms ¹Ì¶¨²ÉÑùÖÜÆÚ»ı·Ö¡£
- * remainder ÒÔ Q8 Ô­Ê¼¼ÆÊıÎªµ¥Î»±£´æ²»×ã 1 ¸ö 0.001 deg µÄÓàÁ¿¡£
+ * ä½¿ç”¨ 10 ms å›ºå®šé‡‡æ ·å‘¨æœŸç§¯åˆ†ã€‚
+ * remainder ä»¥ Q8 åŸå§‹è®¡æ•°ä¸ºå•ä½ä¿å­˜ä¸è¶³ 1 ä¸ª 0.001 deg çš„ä½™é‡ã€‚
  *
- * ¾²Ö¹Ëø¶¨£º
- * - µ±¿Û³ıÁãµãºóµÄÖµÂäÔÚ ¡À140 ¸öÔ­Ê¼¼ÆÊı£¨Ô¼ ¡À0.5 deg/s£©ÄÚÊ±£¬
- *   ÈÏÎª½ÇËÙ¶ÈÊÇÁãÆ¯/ÔëÉù£¬±¾´Î²»»ı·Ö£¬½Ç¶È±£³Ö²»±ä¡£
- * - Ã¿¸ö¾²Ö¹ÖÜÆÚ°´ 1/64 µÄ±ÈÀıÈÃ Q8 Áãµã±Æ½üµ±Ç°Ô­Ê¼Öµ£¬
- *   ¿ÉÒÔ¸ú×ÙÎÂ¶ÈÒıÆğµÄÁãÆ«±ä»¯£»×î´ó¸ú×ÙËÙ¶ÈÔ¼ 0.78 deg/s Ã¿Ãë¡£
- * - Ò»µ©½ÇËÙ¶È³¬¹ıËø¶¨ãĞÖµ£¬Á¢¼´»Ö¸´Õı³£»ı·Ö¡£
- * - Ô¼ 0.5 deg/s ÒÔÏÂµÄ¼«ÂıÕæÊµ×ª¶¯»áÓëÎÂÆ¯Ò»Æğ±»ÒÖÖÆ¡£
+ * é™æ­¢é”å®šï¼š
+ * - å½“æ‰£é™¤é›¶ç‚¹åçš„å€¼è½åœ¨ Â±140 ä¸ªåŸå§‹è®¡æ•°ï¼ˆçº¦ Â±0.5 deg/sï¼‰å†…æ—¶ï¼Œ
+ *   è®¤ä¸ºè§’é€Ÿåº¦æ˜¯é›¶æ¼‚/å™ªå£°ï¼Œæœ¬æ¬¡ä¸ç§¯åˆ†ï¼Œè§’åº¦ä¿æŒä¸å˜ã€‚
+ * - æ¯ä¸ªé™æ­¢å‘¨æœŸæŒ‰ 1/64 çš„æ¯”ä¾‹è®© Q8 é›¶ç‚¹é€¼è¿‘å½“å‰åŸå§‹å€¼ï¼Œ
+ *   å¯ä»¥è·Ÿè¸ªæ¸©åº¦å¼•èµ·çš„é›¶åå˜åŒ–ï¼›æœ€å¤§è·Ÿè¸ªé€Ÿåº¦çº¦ 0.78 deg/s æ¯ç§’ã€‚
+ * - ä¸€æ—¦è§’é€Ÿåº¦è¶…è¿‡é”å®šé˜ˆå€¼ï¼Œç«‹å³æ¢å¤æ­£å¸¸ç§¯åˆ†ã€‚
+ * - çº¦ 0.5 deg/s ä»¥ä¸‹çš„ææ…¢çœŸå®è½¬åŠ¨ä¼šä¸æ¸©æ¼‚ä¸€èµ·è¢«æŠ‘åˆ¶ã€‚
  */
 static int16_t Gyro_UpdateAngle(
-    int16_t raw_rate,
+    int32_t raw_rate,
     int32_t* angle_mdeg,
-    int32_t* remainder_q8)
+    int64_t* remainder_q8)
 {
-    int32_t raw_q8 = (int32_t)raw_rate * GYRO_RATE_Q8_SCALE;
-    int32_t corrected_q8 = raw_q8 - gyro_zero_offset_q8;
-    int32_t total_q8;
-    int32_t tracking_step;
+    int64_t raw_q8 = (int64_t)raw_rate * GYRO_RATE_Q8_SCALE;
+    int64_t corrected_q8 = raw_q8 - gyro_zero_offset_q8;
+    int64_t sample_q8 = corrected_q8;
+    int64_t total_q8;
+    int64_t tracking_step;
+    int8_t sample_sign;
+    uint32_t now_tick = osKernelSysTick();
+    uint8_t confirm_samples =
+        ((int32_t)(gyro_precision_trim_until_tick - now_tick) > 0)
+        ? 1U : GYRO_MOTION_CONFIRM_SAMPLES;
 
     if ((corrected_q8 >= -GYRO_ZERO_LOCK_Q8) &&
         (corrected_q8 <= GYRO_ZERO_LOCK_Q8))
     {
         gyro_stationary = 1U;
         *remainder_q8 = 0;
+        gyro_motion_sign = 0;
+        gyro_motion_confirm_count = 0U;
+        gyro_motion_confirmed = 0U;
+        gyro_pending_q8 = 0;
 
         tracking_step = corrected_q8 / GYRO_ZERO_TRACK_DIVISOR;
         gyro_zero_offset_q8 += tracking_step;
         gyro_zero_tracking_updates++;
-        gyro_zero_offset_raw = Gyro_RoundDivideToInt16(
+        gyro_zero_offset_raw = Gyro_RoundDivideToInt32(
             gyro_zero_offset_q8, GYRO_RATE_Q8_SCALE);
+        gyro_rate_raw_calibrated = 0;
+        return 0;
+    }
+
+    sample_sign = (corrected_q8 > 0) ? 1 : -1;
+    if (gyro_motion_confirmed == 0U)
+    {
+        if (sample_sign != gyro_motion_sign)
+        {
+            gyro_motion_sign = sample_sign;
+            gyro_motion_confirm_count = 1U;
+            gyro_pending_q8 = sample_q8;
+        }
+        else
+        {
+            gyro_motion_confirm_count++;
+            gyro_pending_q8 += sample_q8;
+        }
+
+        if (gyro_motion_confirm_count < confirm_samples)
+        {
+            gyro_stationary = 1U;
+            *remainder_q8 = 0;
+            gyro_rate_raw_calibrated = 0;
+            return 0;
+        }
+
+        /*
+         * Motion is confirmed: integrate all pending same-sign samples
+         * together. This preserves real rotation instead of discarding the
+         * confirmation interval.
+         */
+        corrected_q8 = gyro_pending_q8;
+        gyro_pending_q8 = 0;
+        gyro_motion_confirm_count = 0U;
+        gyro_motion_confirmed = 1U;
+    }
+    else if (sample_sign != gyro_motion_sign)
+    {
+        /*
+         * Opposite direction after confirmed motion: stop integrating,
+         * retain this sample as the first candidate for the new direction,
+         * and require confirmation again.
+         */
+        gyro_motion_sign = sample_sign;
+        gyro_motion_confirm_count = 1U;
+        gyro_motion_confirmed = 0U;
+        gyro_pending_q8 = sample_q8;
+        gyro_stationary = 1U;
+        *remainder_q8 = 0;
         gyro_rate_raw_calibrated = 0;
         return 0;
     }
@@ -199,16 +310,19 @@ static int16_t Gyro_UpdateAngle(
     *angle_mdeg += total_q8 / GYRO_INTEGRATOR_DIVISOR_Q8;
     *remainder_q8 = total_q8 % GYRO_INTEGRATOR_DIVISOR_Q8;
 
-    return Gyro_RoundDivideToInt16(corrected_q8, GYRO_RATE_Q8_SCALE);
+    /* CAN rate field remains int16 in the existing protocol: report the
+     * 24-bit calibrated rate scaled down by 256 (16-bit-equivalent units).
+     * Angle integration above keeps the full 24-bit fractional resolution. */
+    return Gyro_RoundDivideToInt16(sample_q8, 256 * (int32_t)GYRO_RATE_Q8_SCALE);
 }
 
-/* ¾²Ö¹²ÉÑù 100 ´Î²¢ÇóÆ½¾ù£¬×÷ÎªÍÓÂİÒÇÁãµãÔ­Ê¼Öµ */
+/* é™æ­¢é‡‡æ · 100 æ¬¡å¹¶æ±‚å¹³å‡ï¼Œä½œä¸ºé™€èºä»ªé›¶ç‚¹åŸå§‹å€¼ */
 static HAL_StatusTypeDef Gyro_CalibrateZeroOffset(uint32_t* last_wake)
 {
-    int32_t sum = 0;
+    int64_t sum = 0;
     uint16_t valid_count = 0U;
     uint16_t attempts = 0U;
-    int16_t raw_rate = 0;
+    int32_t raw_rate = 0;
     HAL_StatusTypeDef result;
 
     gyro_ready = 0U;
@@ -217,6 +331,10 @@ static HAL_StatusTypeDef Gyro_CalibrateZeroOffset(uint32_t* last_wake)
     gyro_cal_result = HAL_BUSY;
     gyro_rate_raw_calibrated = 0;
     gyro_stationary = 0U;
+    gyro_motion_sign = 0;
+    gyro_motion_confirm_count = 0U;
+    gyro_motion_confirmed = 0U;
+    gyro_pending_q8 = 0;
 
     while ((valid_count < GYRO_CAL_SAMPLE_COUNT) &&
            (attempts < GYRO_CAL_MAX_ATTEMPTS))
@@ -247,7 +365,7 @@ static HAL_StatusTypeDef Gyro_CalibrateZeroOffset(uint32_t* last_wake)
     }
 
     gyro_zero_offset_q8 = Gyro_RoundAverageQ8(sum, valid_count);
-    gyro_zero_offset_raw = Gyro_RoundDivideToInt16(
+    gyro_zero_offset_raw = Gyro_RoundDivideToInt32(
         gyro_zero_offset_q8, GYRO_RATE_Q8_SCALE);
     gyro_zero_tracking_updates = 0;
     gyro_stationary = 1U;
@@ -307,7 +425,7 @@ int main(void)
     apb1_hz = HAL_RCC_GetPCLK1Freq();
     __GPIOB_CLK_ENABLE();
 
-    /* PB9 ¿ØÖÆ°åÔØ LED */
+    /* PB9 æ§åˆ¶æ¿è½½ LED */
     gpio.Pin = GPIO_PIN_9;
     gpio.Mode = GPIO_MODE_OUTPUT_PP;
     gpio.Speed = GPIO_SPEED_FREQ_HIGH;
@@ -360,7 +478,7 @@ void SysTick_Handler(void)
     osSystickHandler();
 }
 
-/* Ã¿ 0.5 Ãë·­×ªÒ»´Î PB9 LED */
+/* æ¯ 0.5 ç§’ç¿»è½¬ä¸€æ¬¡ PB9 LED */
 static void LED_Thread(void const* argument)
 {
     (void)argument;
@@ -381,16 +499,16 @@ static void task_main(void const* argument)
     uint32_t status_divider = 0U;
     uint8_t status = 0U;
     int16_t tmp_raw = 0;
-    int16_t rate_raw = 0;
+    int32_t rate_raw = 0;
     int16_t corrected_rate = 0;
     int32_t local_angle_mdeg = 0;
-    int32_t local_remainder = 0;
+    int64_t local_remainder = 0;
     int32_t display_angle_mdeg;
     HAL_StatusTypeDef result;
 
     (void)argument;
 
-    /* ³õÊ¼»¯´«¸ĞÆ÷£¬Ê§°ÜÊ±Ã¿ÃëÖØÊÔ */
+    /* åˆå§‹åŒ–ä¼ æ„Ÿå™¨ï¼Œå¤±è´¥æ—¶æ¯ç§’é‡è¯• */
     for (;;)
     {
         xv_init_attempts++;
@@ -413,7 +531,7 @@ static void task_main(void const* argument)
             gyro_ready = 0U;
         }
 
-        /* ÉÏµç×Ô¶¯Ğ£×¼£¬»òÊÕµ½ CAN ÃüÁîºóÖØĞÂĞ£×¼ */
+        /* ä¸Šç”µè‡ªåŠ¨æ ¡å‡†ï¼Œæˆ–æ”¶åˆ° CAN å‘½ä»¤åé‡æ–°æ ¡å‡† */
         result = Gyro_CalibrateZeroOffset(&last_wake);
         if (result != HAL_OK)
         {
@@ -435,7 +553,7 @@ static void task_main(void const* argument)
                 break;
             }
 
-            /* ºËĞÄ½ÇËÙ¶È²ÉÑù£º¹Ì¶¨ 10 ms ÖÜÆÚ */
+            /* æ ¸å¿ƒè§’é€Ÿåº¦é‡‡æ ·ï¼šå›ºå®š 10 ms å‘¨æœŸ */
             result = XV7001bb_ReadAngle(&rate_raw);
             xv_angle_result = result;
 
@@ -462,7 +580,7 @@ static void task_main(void const* argument)
                 gyro_read_error_count++;
             }
 
-            /* ÎÂ¶ÈÃ¿ 10 ms ¶ÁÈ¡Ò»´Î£¬¹© CAN ÊµÊ±ÉÏ´« */
+            /* æ¸©åº¦æ¯ 10 ms è¯»å–ä¸€æ¬¡ï¼Œä¾› CAN å®æ—¶ä¸Šä¼  */
             result = XV7001bb_ReadTmp(&tmp_raw);
             xv_tmp_result = result;
             if (result == HAL_OK)
@@ -470,7 +588,7 @@ static void task_main(void const* argument)
                 xv_tmp_raw = tmp_raw;
             }
 
-            /* ×´Ì¬¼Ä´æÆ÷Ã¿ 100 ms ¼ì²éÒ»´Î£¬½µµÍ×ÜÏßÕ¼ÓÃ */
+            /* çŠ¶æ€å¯„å­˜å™¨æ¯ 100 ms æ£€æŸ¥ä¸€æ¬¡ï¼Œé™ä½æ€»çº¿å ç”¨ */
             if (status_divider == 0U)
             {
                 result = XV7001bb_ReadReg(
@@ -494,10 +612,10 @@ static void task_main(void const* argument)
 }
 
 /*
- * CAN ·¢ËÍÖ¡£¬±ê×¼Ö¡ ID = 0x120£¬DLC = 8£¬Ğ¡¶Ë×Ö½ÚĞò£º
- * byte 0..3£º-180.000¡«+180.000 deg µÄÏÔÊ¾½Ç¶È£¬µ¥Î» 0.001 deg
- * byte 4..5£º¼õÈ¥ÁãµãºóµÄ½ÇËÙ¶ÈÔ­Ê¼Öµ£¬³ıÒÔ 280 µÃµ½ deg/s
- * byte 6..7£ºÎÂ¶ÈÔ­Ê¼Öµ£¬»»ËãÔ¼Îª 25 + (raw - 400) / 16 ÉãÊÏ¶È
+ * CAN å‘é€å¸§ï¼Œæ ‡å‡†å¸§ ID = 0x120ï¼ŒDLC = 8ï¼Œå°ç«¯å­—èŠ‚åºï¼š
+ * byte 0..3ï¼š-180.000ï½+180.000 deg çš„æ˜¾ç¤ºè§’åº¦ï¼Œå•ä½ 0.001 deg
+ * byte 4..5ï¼šå‡å»é›¶ç‚¹åçš„è§’é€Ÿåº¦åŸå§‹å€¼ï¼Œé™¤ä»¥ 280 å¾—åˆ° deg/s
+ * byte 6..7ï¼šæ¸©åº¦åŸå§‹å€¼ï¼Œæ¢ç®—çº¦ä¸º 25 + (raw - 400) / 16 æ‘„æ°åº¦
  */
 static void task_can_tx(void const* argument)
 {
@@ -542,10 +660,10 @@ static void task_can_tx(void const* argument)
 }
 
 /*
- * CAN ½ÓÊÕ£º
- * ¼ÇÂ¼ÈÎÒâÊÕµ½µÄ±ê×¼Êı¾İÖ¡£»
- * ID = 0x121£¨¼æÈİ¾É²âÊÔ ID 0x123£©ÇÒ byte0 = 0x01 Ê±£¬
- * ÇëÇóÖ÷ÈÎÎñÖØĞÂÖ´ĞĞ¾²Ö¹ÁãµãĞ£×¼¡£
+ * CAN æ¥æ”¶ï¼š
+ * è®°å½•ä»»æ„æ”¶åˆ°çš„æ ‡å‡†æ•°æ®å¸§ï¼›
+ * ID = 0x121ï¼ˆå…¼å®¹æ—§æµ‹è¯• ID 0x123ï¼‰ä¸” byte0 = 0x01 æ—¶ï¼Œ
+ * è¯·æ±‚ä¸»ä»»åŠ¡é‡æ–°æ‰§è¡Œé™æ­¢é›¶ç‚¹æ ¡å‡†ã€‚
  */
 static void task_can_rx(void const* argument)
 {
@@ -591,6 +709,24 @@ static void task_can_rx(void const* argument)
                 {
                     gyro_zero_cal_request = 1U;
                 }
+                else if (((frame_id == CAN_ID_GYRO_COMMAND) ||
+                          (frame_id == CAN_ID_GYRO_COMMAND_LEGACY)) &&
+                         (frame_length >= 1U))
+                {
+                    if (frame_data[0] == CAN_CMD_PRECISION_TRIM_ON)
+                    {
+                        gyro_precision_trim_until_tick =
+                            osKernelSysTick() + 1500U;
+                    }
+                    else if (frame_data[0] == CAN_CMD_PRECISION_TRIM_OFF)
+                    {
+                        gyro_precision_trim_until_tick = 0U;
+                        gyro_motion_sign = 0;
+                        gyro_motion_confirm_count = 0U;
+                        gyro_motion_confirmed = 0U;
+                        gyro_pending_q8 = 0;
+                    }
+                }
             }
             else if (result != HAL_BUSY)
             {
@@ -603,8 +739,8 @@ static void task_can_rx(void const* argument)
 }
 
 /*
- * µÚËÄ²½µÄ SPI/CAN µ¥×Ö½Ú²âÊÔÈÎÎñÒÑ¾­ÒÆ³ı²¢±£ÁôÔÚ×¢ÊÍÖĞ£¬
- * µ±Ç° task_main Ö»Ö´ĞĞµÚÁù²½µÄ²ÉÑù¡¢»ı·ÖºÍÁãµãĞ£×¼¡£
+ * ç¬¬å››æ­¥çš„ SPI/CAN å•å­—èŠ‚æµ‹è¯•ä»»åŠ¡å·²ç»ç§»é™¤å¹¶ä¿ç•™åœ¨æ³¨é‡Šä¸­ï¼Œ
+ * å½“å‰ task_main åªæ‰§è¡Œç¬¬å…­æ­¥çš„é‡‡æ ·ã€ç§¯åˆ†å’Œé›¶ç‚¹æ ¡å‡†ã€‚
  */
 // {
 //    uint32_t received_id = 0;
@@ -640,3 +776,46 @@ void assert_failed(uint8_t* file, uint32_t line)
     while (1) {}
 }
 #endif
+
+void vApplicationStackOverflowHook(TaskHandle_t xTask, char* pcTaskName)
+{
+    stack_overflow_task = xTask;
+    stack_overflow_task_name = pcTaskName;
+    taskDISABLE_INTERRUPTS();
+    while (1) {}
+}
+
+void HardFault_Handler(void) __attribute__((naked));
+void HardFault_Handler(void)
+{
+    __asm volatile
+    (
+        "tst lr, #4      \n"
+        "ite eq          \n"
+        "mrseq r0, msp   \n"
+        "mrsne r0, psp   \n"
+        "b HardFault_HandlerC \n"
+    );
+}
+
+static void HardFault_HandlerC(uint32_t* stack)
+{
+    hardfault_r0 = stack[0];
+    hardfault_r1 = stack[1];
+    hardfault_r2 = stack[2];
+    hardfault_r3 = stack[3];
+    hardfault_r12 = stack[4];
+    hardfault_lr = stack[5];
+    hardfault_pc = stack[6];
+    hardfault_psr = stack[7];
+
+    hardfault_cfsr = SCB->CFSR;
+    hardfault_hfsr = SCB->HFSR;
+    hardfault_dfsr = SCB->DFSR;
+    hardfault_afsr = SCB->AFSR;
+    hardfault_bfar = SCB->BFAR;
+    hardfault_mmfar = SCB->MMFAR;
+
+    taskDISABLE_INTERRUPTS();
+    while (1) {}
+}
